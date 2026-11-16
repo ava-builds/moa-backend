@@ -1,0 +1,10 @@
+# Firebase key — NEVER push this to GitHub
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
+
+.gradle/
+build/
+.idea/
+*.iml
+.DS_Store
+.env
