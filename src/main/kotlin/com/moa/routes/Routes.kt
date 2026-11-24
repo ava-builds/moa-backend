@@ -8,6 +8,9 @@ import com.moa.data.MoaRepository
 import com.moa.engine.BudgetChecker
 import com.moa.engine.Categorizer
 import com.moa.engine.ConnectedAccount
+import com.moa.engine.MonthlySummary
+import com.moa.engine.SummaryCalculator
+import com.moa.engine.currentMonth
 import com.moa.engine.PocketEngine
 import com.moa.engine.SyncService
 import io.ktor.client.plugins.ClientRequestException
@@ -115,6 +118,35 @@ data class TransactionDto(
 private val ApplicationCall.uid: String
     get() = principal<UserIdPrincipal>()?.name
         ?: throw ApiException(HttpStatusCode.Unauthorized, "Not logged in")
+
+@Serializable
+data class PocketSummaryDto(
+    val pocketId: String,
+    val name: String,
+    val spent: Long,
+    val budget: Long,
+    val percentOfBudget: Int,
+    val percentOfTotal: Int,
+)
+
+@Serializable
+data class MonthlySummaryDto(
+    val month: String,
+    val totalSpent: Long,
+    val totalBudget: Long,
+    val percentOfBudget: Int,
+    val transactionCount: Int,
+    val previousMonthTotal: Long,
+    val changeFromPreviousMonth: Long,
+    val topMerchant: String?,
+    val pockets: List<PocketSummaryDto>,
+)
+
+private fun MonthlySummary.toDto() = MonthlySummaryDto(
+    month, totalSpent, totalBudget, percentOfBudget, transactionCount,
+    previousMonthTotal, changeFromPreviousMonth, topMerchant,
+    pockets.map { PocketSummaryDto(it.pocketId, it.name, it.spent, it.budget, it.percentOfBudget, it.percentOfTotal) },
+)
 
 private fun com.moa.engine.Pocket.toDto() =
     PocketDto(id, name, category, budget, spent, BudgetChecker.percentUsed(spent, budget), month)
@@ -293,6 +325,22 @@ fun Application.configureRoutes(
             // All transactions, or only one pocket's: /transactions?pocketId=food
             get("/transactions") {
                 call.respond(repo.listTransactions(call.uid, call.request.queryParameters["pocketId"]))
+            }
+
+            // Row 30: Homepage monthly recap. /summary (this month) or /summary?month=2026-10
+            get("/summary") {
+                val month = call.request.queryParameters["month"] ?: currentMonth()
+                if (!Regex("""\d{4}-\d{2}""").matches(month)) {
+                    throw ApiException(HttpStatusCode.BadRequest, "month must look like 2026-11")
+                }
+                val pockets = repo.ensureDefaultPockets(call.uid)
+                val summary = SummaryCalculator.calculate(
+                    month = month,
+                    items = repo.spendItems(call.uid, month),
+                    previousMonthItems = repo.spendItems(call.uid, SummaryCalculator.previousMonth(month)),
+                    pockets = pockets,
+                )
+                call.respond(summary.toDto())
             }
 
             // User correction: move a payment to another pocket (engine learns the shop for next time).

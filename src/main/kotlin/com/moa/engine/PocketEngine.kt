@@ -18,8 +18,12 @@ class PocketEngine(
     private val repo: MoaRepository,
     private val notifier: Notifier,
 ) {
-    /** @return true if this transaction was new and got processed. */
-    suspend fun processNewTransaction(uid: String, txn: BankTransaction): Boolean {
+    /**
+     * @param notify send a push for this payment. False during the first bank import,
+     *               so the user doesn't get 30 pushes at once for old payments.
+     * @return true if this transaction was new and got processed.
+     */
+    suspend fun processNewTransaction(uid: String, txn: BankTransaction, notify: Boolean = true): Boolean {
         if (repo.transactionExists(uid, txn.transactionId)) return false // already saved -> skip
 
         // Only approved money-out payments go into pockets.
@@ -35,6 +39,13 @@ class PocketEngine(
         val countsThisMonth = isSpending && monthOf(txn.approvedAt) == currentMonth()
 
         val updatedPocket = repo.saveTransactionAndAddToPocket(uid, txn, assignment, countsThisMonth)
+
+        // Row 39: per-transaction notification (only for new spending this month)
+        if (notify && countsThisMonth && repo.transactionAlertsEnabled(uid)) {
+            val (title, body) = TransactionNotice.message(txn.merchantName, txn.amount, updatedPocket)
+            notifier.send(repo.getFcmToken(uid), title, body)
+        }
+
         if (updatedPocket != null) checkBudget(uid, updatedPocket)
         return true
     }
