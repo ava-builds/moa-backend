@@ -69,4 +69,50 @@ class EngineTest {
 
     @Test fun `no budget means no alerts`() =
         assertNull(BudgetChecker.alertFor(999_999, 0, false, false))
+
+    // ---- Row 30: monthly summary ----
+
+    @Test fun `summary adds up per pocket and compares with last month`() {
+        val ps = listOf(pocket("food", "food", budget = 100_000), pocket("transport", "transport", budget = 50_000))
+        val items = listOf(
+            SpendItem("food", "스타벅스 강남점", 5_600),
+            SpendItem("food", "스타벅스 역삼점", 4_400),
+            SpendItem("transport", "카카오T", 10_000),
+        )
+        val last = listOf(SpendItem("food", "GS25", 15_000))
+        val s = SummaryCalculator.calculate("2026-11", items, last, ps)
+
+        assertEquals(20_000, s.totalSpent)
+        assertEquals(150_000, s.totalBudget)
+        assertEquals(3, s.transactionCount)
+        assertEquals(5_000, s.changeFromPreviousMonth)       // 20,000 - 15,000
+        assertEquals("food", s.pockets.first().pocketId)       // biggest first (10,000 vs 10,000 -> stable order)
+        assertEquals(50, s.pockets.first { it.pocketId == "food" }.percentOfTotal)
+        assertEquals(10, s.pockets.first { it.pocketId == "food" }.percentOfBudget)
+        assertEquals("스타벅스 강남점", s.topMerchant)          // two Starbucks branches = 10,000 total
+    }
+
+    @Test fun `summary of empty month is all zero`() {
+        val s = SummaryCalculator.calculate("2026-12", emptyList(), emptyList(), pockets)
+        assertEquals(0, s.totalSpent)
+        assertNull(s.topMerchant)
+        assertEquals(0, s.pockets.first().percentOfTotal)
+    }
+
+    @Test fun `previous month handles January`() =
+        assertEquals("2025-12", SummaryCalculator.previousMonth("2026-01"))
+
+    // ---- Row 39: per-transaction notification ----
+
+    @Test fun `notification text with budget`() {
+        val food = pocket("food", "food", budget = 10_000, spent = 8_200).copy(name = "Food")
+        val (title, body) = TransactionNotice.message("스타벅스 강남점", 5_600, food)
+        assertEquals("₩5,600 at 스타벅스 강남점", title)
+        assertEquals("Added to Food · ₩8,200 of ₩10,000 used this month", body)
+    }
+
+    @Test fun `notification text without budget`() {
+        val fun_ = pocket("fun", "fun").copy(name = "Fun")
+        assertEquals("Added to Fun · tap to move it to another pocket", TransactionNotice.message("CGV", 14_000, fun_).second)
+    }
 }

@@ -16,7 +16,7 @@ class SyncService(
     private val log = LoggerFactory.getLogger(SyncService::class.java)
 
     /** @return how many new transactions were added. */
-    suspend fun syncUser(uid: String): Int {
+    suspend fun syncUser(uid: String, notify: Boolean = true): Int {
         val token = repo.getBankToken(uid)
             ?: throw ApiException(HttpStatusCode.BadRequest, "Bank is not connected yet")
 
@@ -27,7 +27,7 @@ class SyncService(
         var added = 0
         for (account in bank.accounts(token)) {
             for (txn in bank.transactions(token, account.accountId, start, end)) {
-                if (engine.processNewTransaction(uid, txn)) added++
+                if (engine.processNewTransaction(uid, txn, notify)) added++
             }
         }
         return added

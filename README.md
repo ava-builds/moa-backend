@@ -64,6 +64,7 @@ Errors always look like `{"error": "message"}`. 401 = not logged in / token expi
 | PATCH | `/pockets/{id}` | `{"name":"Food","budget":300000}` (either field) | `Pocket` | Edit pocket / set budget |
 | GET | `/transactions?pocketId=food` | none (`pocketId` optional) | `[Transaction]` newest first | Pocket Detail |
 | PATCH | `/transactions/{id}` | `{"pocketId":"fun"}` | 204 | Move payment to another pocket |
+| GET | `/summary` or `/summary?month=2026-10` | none | `MonthlySummary` | Homepage monthly recap |
 
 **Pocket**
 ```json
@@ -79,8 +80,21 @@ Errors always look like `{"error": "message"}`. 401 = not logged in / token expi
 ```
 `assignedBy`: `KEYWORD` (auto), `USER_RULE` (auto, learned from the user), `FALLBACK` (went to Others), `USER` (user moved it).
 
-**Push notification** (FCM, when a pocket hits 80% / 100%):
-title `Food: 80% used`, body `You've spent ₩245,000 of ₩300,000 this month.`
+**MonthlySummary**
+```json
+{ "month": "2026-11", "totalSpent": 245000, "totalBudget": 600000, "percentOfBudget": 40,
+  "transactionCount": 23, "previousMonthTotal": 310000, "changeFromPreviousMonth": -65000,
+  "topMerchant": "쿠팡(주)",
+  "pockets": [ { "pocketId": "food", "name": "Food", "spent": 120000, "budget": 300000,
+                 "percentOfBudget": 40, "percentOfTotal": 48 } ] }
+```
+`pockets` is sorted biggest spending first. `percentOfTotal` is ready for a pie/donut chart.
+
+**Push notifications** (FCM):
+- Every new payment: title `₩5,600 at 스타벅스 강남점`, body `Added to Food · ₩8,200 of ₩10,000 used this month`.
+  Not sent for the first import when the bank is connected (so no flood of old payments).
+  Can be turned off with `users/{uid}.settings.transactionAlerts = false` (Hani's settings API).
+- Budget alert at 80% / 100%: title `Food: 80% used`, body `You've spent ₩245,000 of ₩300,000 this month.`
 
 ### Demo flow (for the presentation)
 1. App: `POST /bank/connect` with `minji.demo` / `demo1234`. Default pockets are created and this month's payments are sorted.
@@ -94,7 +108,7 @@ title `Food: 80% used`, body `You've spent ₩245,000 of ₩300,000 this month.`
 
 ```
 users/{uid}
-    fcmToken, bankConnected, bank { accessToken, expiresAt }
+    fcmToken, bankConnected, bank { accessToken, expiresAt }, settings { transactionAlerts }
 users/{uid}/pockets/{pocketId}
     name, category, budget, spent, month, alert80Sent, alert100Sent
 users/{uid}/transactions/{bankTransactionId}      ← bank's ID, so the same payment is never saved twice
@@ -117,6 +131,8 @@ Default pockets (created on first use, budget 0 = not set): `food`, `transport`,
 | `bank/BankClient.kt` | Calls the MOA Bank mock server |
 | `engine/Categorizer.kt` | **Engine part 1**: which pocket? (keywords + user rules) |
 | `engine/BudgetChecker.kt` | **Engine part 3**: 80% / 100% alert logic |
+| `engine/MonthlySummary.kt` | Monthly recap numbers for the Homepage |
+| `engine/TransactionNotice.kt` | Text of the "new payment" push |
 | `engine/PocketEngine.kt` | Runs the engine for new payments and corrections, sends FCM |
 | `engine/SyncService.kt` | Gets new payments from the bank |
 | `data/MoaRepository.kt` | All Firestore reads/writes |

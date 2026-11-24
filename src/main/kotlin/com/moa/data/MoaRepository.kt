@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
  *
  * Firestore structure:
  *   users/{uid}
- *       fcmToken, bankConnected, bank: { accessToken, expiresAt }
+ *       fcmToken, bankConnected, bank: { accessToken, expiresAt }, settings: { transactionAlerts }
  *   users/{uid}/pockets/{pocketId}
  *       name, category, budget, spent, month, alert80Sent, alert100Sent
  *   users/{uid}/transactions/{bankTransactionId}
@@ -257,6 +257,26 @@ class MoaRepository(private val db: Firestore) {
             )
             MoveResult(merchantName, newPocket)
         }).get()
+    }
+
+    // ---------- monthly summary (row 30) ----------
+
+    /** All approved spending payments of one month ("2026-11"). */
+    suspend fun spendItems(uid: String, month: String): List<com.moa.engine.SpendItem> = io {
+        transactions(uid).whereEqualTo("month", month).get().get().documents
+            .filter { it.getString("type") == "debit" && it.getString("status") == "approved" }
+            .map {
+                com.moa.engine.SpendItem(
+                    pocketId = it.getString("pocketId"),
+                    merchantName = it.getString("merchantName") ?: "",
+                    amount = it.getLong("amount") ?: 0,
+                )
+            }
+    }
+
+    /** users/{uid}.settings.transactionAlerts — default ON. (Hani's settings API can turn it off.) */
+    suspend fun transactionAlertsEnabled(uid: String): Boolean = io {
+        user(uid).get().get().getBoolean("settings.transactionAlerts") != false
     }
 
     // ---------- helpers ----------
