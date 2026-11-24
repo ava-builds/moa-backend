@@ -5,11 +5,14 @@ import com.google.cloud.firestore.FieldValue
 import com.google.cloud.firestore.Firestore
 import com.google.cloud.firestore.SetOptions
 import com.google.cloud.firestore.Transaction
+import com.moa.bank.Bank
+import com.moa.bank.BankAccount
 import com.moa.bank.BankTransaction
 import com.moa.engine.AssignedBy
 import com.moa.engine.Assignment
 import com.moa.engine.BudgetAlert
 import com.moa.engine.Categorizer
+import com.moa.engine.ConnectedAccount
 import com.moa.engine.Pocket
 import com.moa.engine.currentMonth
 import com.moa.engine.monthOf
@@ -24,7 +27,10 @@ import kotlinx.coroutines.withContext
  *
  * Firestore structure:
  *   users/{uid}
- *       fcmToken, bankConnected, bank: { accessToken, expiresAt }
+ *       fcmToken, bankConnected
+ *   users/{uid}/bankAccounts/{bankAccountId}
+ *       bankCode, bankName, bankNameEn, accountType, accountName, accountNumber, holderName,
+ *       accessToken, expiresAt, needsReconnect, connectedAt
  *   users/{uid}/pockets/{pocketId}
  *       name, category, budget, spent, month, alert80Sent, alert100Sent
  *   users/{uid}/transactions/{bankTransactionId}
@@ -50,6 +56,7 @@ class MoaRepository(private val db: Firestore) {
     private fun pockets(uid: String) = user(uid).collection("pockets")
     private fun transactions(uid: String) = user(uid).collection("transactions")
     private fun rules(uid: String) = user(uid).collection("merchantRules")
+    private fun bankAccounts(uid: String) = user(uid).collection("bankAccounts")
 
     // ---------- user ----------
 
@@ -57,27 +64,64 @@ class MoaRepository(private val db: Firestore) {
         user(uid).set(mapOf("fcmToken" to token), SetOptions.merge()).get()
     }
 
+    /** Sign out: stop budget pushes to this phone. Only if it's still the saved one (another phone may have logged in since). */
+    suspend fun removeFcmToken(uid: String, token: String) = io {
+        if (user(uid).get().get().getString("fcmToken") == token) {
+            user(uid).update("fcmToken", FieldValue.delete()).get()
+        }
+    }
+
     suspend fun getFcmToken(uid: String): String? = io {
         user(uid).get().get().getString("fcmToken")
     }
 
-    suspend fun saveBankConnection(uid: String, accessToken: String, expiresInSeconds: Long) = io {
-        val expiresAt = System.currentTimeMillis() + expiresInSeconds * 1000
-        user(uid).set(
+    // ---------- connected bank accounts (one bank token each) ----------
+
+    /** Connecting the same account again just replaces its token. */
+    suspend fun saveBankAccount(
+        uid: String,
+        account: BankAccount,
+        bank: Bank?,
+        accessToken: String,
+        expiresInSeconds: Long,
+    ): ConnectedAccount = io {
+        bankAccounts(uid).document(account.accountId).set(
             mapOf(
-                "bankConnected" to true,
-                "bank" to mapOf("accessToken" to accessToken, "expiresAt" to expiresAt),
-            ),
-            SetOptions.merge()
+                "bankCode" to account.bankCode,
+                "bankName" to (bank?.name ?: account.bankCode),
+                "bankNameEn" to (bank?.nameEn ?: account.bankCode),
+                "accountType" to account.accountType,
+                "accountName" to account.accountName,
+                "accountNumber" to account.accountNumber,
+                "holderName" to account.holderName,
+                "accessToken" to accessToken,
+                "expiresAt" to System.currentTimeMillis() + expiresInSeconds * 1000,
+                "needsReconnect" to false,
+                "connectedAt" to FieldValue.serverTimestamp(),
+            )
         ).get()
+        // "bank" = the old one-token-per-user field from before the bank server change.
+        user(uid).set(mapOf("bankConnected" to true, "bank" to FieldValue.delete()), SetOptions.merge()).get()
+        bankAccounts(uid).document(account.accountId).get().get().toConnectedAccount()
     }
 
-    /** Returns null if not connected or the token expired (user must reconnect). */
-    suspend fun getBankToken(uid: String): String? = io {
-        val doc = user(uid).get().get()
-        val token = doc.getString("bank.accessToken")
-        val expiresAt = doc.getLong("bank.expiresAt") ?: 0
-        if (token == null || expiresAt < System.currentTimeMillis()) null else token
+    suspend fun getBankAccounts(uid: String): List<ConnectedAccount> = io {
+        bankAccounts(uid).get().get().documents.map { it.toConnectedAccount() }
+    }
+
+    /** Disconnect: forget the account and its bank token. Its payments stay. */
+    suspend fun deleteBankAccount(uid: String, accountId: String) = io {
+        val ref = bankAccounts(uid).document(accountId)
+        if (!ref.get().get().exists()) throw ApiException(HttpStatusCode.NotFound, "Account not found")
+        ref.delete().get()
+        // No accounts left -> the background sync can skip this user.
+        if (bankAccounts(uid).limit(1).get().get().isEmpty) {
+            user(uid).update("bankConnected", false).get()
+        }
+    }
+
+    suspend fun markNeedsReconnect(uid: String, accountId: String) = io {
+        bankAccounts(uid).document(accountId).update("needsReconnect", true).get()
     }
 
     suspend fun usersWithBank(): List<String> = io {
@@ -150,6 +194,11 @@ class MoaRepository(private val db: Firestore) {
     }
 
     // ---------- transactions ----------
+
+    /** Firestore count query: doesn't read every transaction. */
+    suspend fun countTransactions(uid: String): Int = io {
+        transactions(uid).count().get().get().count.toInt()
+    }
 
     suspend fun transactionExists(uid: String, transactionId: String): Boolean = io {
         transactions(uid).document(transactionId).get().get().exists()
@@ -275,6 +324,19 @@ class MoaRepository(private val db: Firestore) {
         month = getString("month") ?: currentMonth(),
         alert80Sent = getBoolean("alert80Sent") == true,
         alert100Sent = getBoolean("alert100Sent") == true,
+    )
+
+    private fun DocumentSnapshot.toConnectedAccount() = ConnectedAccount(
+        id = id,
+        bankCode = getString("bankCode") ?: "",
+        bankName = getString("bankName") ?: "",
+        bankNameEn = getString("bankNameEn") ?: "",
+        accountType = getString("accountType") ?: "",
+        accountName = getString("accountName") ?: "",
+        accountNumber = getString("accountNumber") ?: "",
+        accessToken = getString("accessToken") ?: "",
+        expiresAt = getLong("expiresAt") ?: 0,
+        needsReconnect = getBoolean("needsReconnect") == true,
     )
 
     private fun Pocket.toMap() = mapOf(

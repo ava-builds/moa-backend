@@ -26,11 +26,20 @@ data class BankToken(
 )
 
 @Serializable
+data class Bank(
+    @SerialName("bank_code") val code: String,      // "088" - keep it a string (for leading zeros)
+    @SerialName("bank_name") val name: String,      // "신한은행"
+    @SerialName("bank_name_en") val nameEn: String, // "Shinhan Bank"
+)
+
+@Serializable
 data class BankAccount(
     @SerialName("account_id") val accountId: String,
-    @SerialName("account_type") val accountType: String,
+    @SerialName("bank_code") val bankCode: String,
+    @SerialName("account_type") val accountType: String, // "bank_account" or "card"
     @SerialName("account_name") val accountName: String,
-    @SerialName("account_number") val accountNumber: String? = null,
+    @SerialName("account_number") val accountNumber: String = "", // always ends in 4 digits; cards are masked
+    @SerialName("holder_name") val holderName: String = "",
     val balance: Long? = null, // cards have null balance
 )
 
@@ -58,24 +67,31 @@ class BankClient(private val baseUrl: String) {
         expectSuccess = true // throw an error on 4xx / 5xx
     }
 
-    /** POST /oauth/token — must be FORM data, not JSON. */
-    suspend fun login(username: String, password: String): BankToken =
+    private var banksCache: List<Bank>? = null
+
+    /** GET /banks - the list rarely changes, so we ask once and keep it. */
+    suspend fun banks(): List<Bank> =
+        banksCache ?: client.get("$baseUrl/banks").body<DataList<Bank>>().data.also { banksCache = it }
+
+    /** POST /oauth/token - one login = one account at one bank = one token. */
+    suspend fun login(bankCode: String, username: String, password: String): BankToken =
         client.submitForm(
             url = "$baseUrl/oauth/token",
             formParameters = parameters {
                 append("grant_type", "password")
+                append("bank_code", bankCode)
                 append("username", username)
                 append("password", password)
                 append("client_id", "budget-app")
             }
         ).body()
 
-    /** GET /accounts */
+    /** GET /accounts - the token's one account (as a list with one item). */
     suspend fun accounts(token: String): List<BankAccount> =
         client.get("$baseUrl/accounts") { bearerAuth(token) }
             .body<DataList<BankAccount>>().data
 
-    /** GET /accounts/{id}/transactions?startDate=...&endDate=... */
+    /** GET /accounts/{id}/transactions?startDate=...&endDate=... (both days included) */
     suspend fun transactions(token: String, accountId: String, start: LocalDate, end: LocalDate): List<BankTransaction> =
         client.get("$baseUrl/accounts/$accountId/transactions") {
             bearerAuth(token)
