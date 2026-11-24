@@ -1,9 +1,13 @@
 package com.moa.routes
 
+import com.moa.auth.AuthClient
+import com.moa.auth.MIN_PASSWORD_LENGTH
+import com.moa.auth.isValidEmail
 import com.moa.bank.BankClient
 import com.moa.data.MoaRepository
 import com.moa.engine.BudgetChecker
 import com.moa.engine.Categorizer
+import com.moa.engine.ConnectedAccount
 import com.moa.engine.PocketEngine
 import com.moa.engine.SyncService
 import io.ktor.client.plugins.ClientRequestException
@@ -15,10 +19,13 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.principal
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 
 // ---------- errors ----------
@@ -28,11 +35,55 @@ class ApiException(val status: HttpStatusCode, message: String) : RuntimeExcepti
 @Serializable
 data class ErrorResponse(val error: String)
 
-// ---------- request / response bodies (this is the API contract for the frontend) ----------
+// ---------- request / response bodies (the API contract for the frontend) ----------
+
+// Defaults so a missing field gets a clear 400 message from our checks below.
+@Serializable data class SignUpRequest(val name: String = "", val email: String = "", val password: String = "")
+@Serializable data class LoginRequest(val email: String = "", val password: String = "")
+@Serializable data class ForgotPasswordRequest(val email: String = "")
+@Serializable data class ResetPasswordRequest(val email: String = "", val code: String = "", val newPassword: String = "")
+@Serializable data class RefreshRequest(val refreshToken: String = "")
+@Serializable data class LogoutRequest(val fcmToken: String = "")
+
+@Serializable data class UserDto(val uid: String, val name: String, val email: String)
+
+@Serializable
+data class AuthResponse(
+    val user: UserDto,
+    val idToken: String, // send as "Authorization: Bearer <idToken>"
+    val refreshToken: String, // keep it; trade it at /auth/refresh when the idToken expires
+    val expiresIn: Long, // seconds until the idToken expires (3600)
+)
+
+@Serializable data class TokenResponse(val idToken: String, val refreshToken: String, val expiresIn: Long)
+
+@Serializable data class ProfileSummary(val pockets: Int, val transactions: Int, val bankAccounts: Int)
+
+@Serializable
+data class ProfileResponse(
+    val user: UserDto,
+    val summary: ProfileSummary,
+    val bankAccounts: List<BankAccountDto>, // same as GET /bank/accounts
+)
 
 @Serializable data class FcmTokenRequest(val token: String)
-@Serializable data class BankConnectRequest(val username: String, val password: String)
-@Serializable data class BankConnectResponse(val connected: Boolean, val newTransactions: Int)
+@Serializable data class BankConnectRequest(val bankCode: String = "", val username: String = "", val password: String = "")
+@Serializable data class BankConnectResponse(val connected: Boolean, val account: BankAccountDto, val newTransactions: Int)
+
+@Serializable data class BankDto(val code: String, val name: String, val nameEn: String)
+
+@Serializable
+data class BankAccountDto(
+    val id: String, // same as Transaction.accountId
+    val bankCode: String,
+    val bankName: String, // "신한은행"
+    val bankNameEn: String, // "Shinhan Bank"
+    val type: String, // "bank_account" or "card"
+    val name: String, // bank's product name: "Shinhan Savings"
+    val accountNumber: String, // "110-123-456789" (card numbers are masked)
+    val last4: String, // "6789" -> show "신한은행 6789"
+    val needsReconnect: Boolean, // true -> ask the user to connect this account again
+)
 @Serializable data class SyncResponse(val newTransactions: Int)
 @Serializable data class CreatePocketRequest(val name: String, val budget: Long = 0, val category: String = Categorizer.OTHERS)
 @Serializable data class UpdatePocketRequest(val name: String? = null, val budget: Long? = null)
@@ -68,17 +119,104 @@ private val ApplicationCall.uid: String
 private fun com.moa.engine.Pocket.toDto() =
     PocketDto(id, name, category, budget, spent, BudgetChecker.percentUsed(spent, budget), month)
 
+private fun ConnectedAccount.toDto() = BankAccountDto(
+    id, bankCode, bankName, bankNameEn, accountType, accountName, accountNumber,
+    last4 = accountNumber.filter { it.isDigit() }.takeLast(4),
+    needsReconnect = needsReconnect,
+)
+
 fun Application.configureRoutes(
     repo: MoaRepository,
     bank: BankClient,
     engine: PocketEngine,
     sync: SyncService,
+    auth: AuthClient,
 ) {
     routing {
         // No login needed — use this to check the server is awake.
         get("/health") { call.respond(mapOf("status" to "ok")) }
 
+        // ---------- sign up / login (no token needed) ----------
+
+        post("/auth/signup") {
+            val body = call.receive<SignUpRequest>()
+            val name = body.name.trim()
+            val email = body.email.trim()
+            if (name.isBlank()) throw ApiException(HttpStatusCode.BadRequest, "Name is required")
+            if (!isValidEmail(email)) throw ApiException(HttpStatusCode.BadRequest, "Enter a valid email")
+            if (body.password.length < MIN_PASSWORD_LENGTH) {
+                throw ApiException(HttpStatusCode.BadRequest, "Password must be at least $MIN_PASSWORD_LENGTH characters")
+            }
+            call.respond(HttpStatusCode.Created, auth.signUp(name, email, body.password))
+        }
+
+        post("/auth/login") {
+            val body = call.receive<LoginRequest>()
+            if (body.email.isBlank() || body.password.isEmpty()) {
+                throw ApiException(HttpStatusCode.BadRequest, "Email and password are required")
+            }
+            call.respond(auth.logIn(body.email.trim(), body.password))
+        }
+
+        // "Forgot password?" (mock): no email is sent, the 6-digit code is printed in the server log.
+        // Always 204, even if the email has no account.
+        post("/auth/forgot-password") {
+            val email = call.receive<ForgotPasswordRequest>().email.trim()
+            if (!isValidEmail(email)) throw ApiException(HttpStatusCode.BadRequest, "Enter a valid email")
+            auth.requestPasswordReset(email)
+            call.respond(HttpStatusCode.NoContent)
+        }
+
+        // Second step: the code from the server log + a new password. Then the user logs in again.
+        post("/auth/reset-password") {
+            val body = call.receive<ResetPasswordRequest>()
+            val email = body.email.trim()
+            if (!isValidEmail(email)) throw ApiException(HttpStatusCode.BadRequest, "Enter a valid email")
+            if (body.code.isBlank()) throw ApiException(HttpStatusCode.BadRequest, "Code is required")
+            if (body.newPassword.length < MIN_PASSWORD_LENGTH) {
+                throw ApiException(HttpStatusCode.BadRequest, "Password must be at least $MIN_PASSWORD_LENGTH characters")
+            }
+            auth.resetPassword(email, body.code.trim(), body.newPassword)
+            call.respond(HttpStatusCode.NoContent)
+        }
+
+        // The idToken lasts 1 hour. On a 401, the app calls this, then retries with the new idToken.
+        post("/auth/refresh") {
+            val body = call.receive<RefreshRequest>()
+            if (body.refreshToken.isBlank()) throw ApiException(HttpStatusCode.BadRequest, "refreshToken is required")
+            call.respond(auth.refresh(body.refreshToken))
+        }
+
         authenticate("firebase") {
+
+            // The logged-in user's name and email.
+            get("/me") {
+                call.respond(auth.getUser(call.uid))
+            }
+
+            // Profile page in one call: user, counts, connected banks. The parts are fetched at the same time.
+            get("/me/profile") {
+                val uid = call.uid
+                val profile = coroutineScope {
+                    val user = async { auth.getUser(uid) }
+                    val pockets = async { repo.ensureDefaultPockets(uid).size } // same pockets as GET /pockets
+                    val transactions = async { repo.countTransactions(uid) }
+                    val accounts = async { repo.getBankAccounts(uid).map { it.toDto() } }
+                    ProfileResponse(
+                        user = user.await(),
+                        summary = ProfileSummary(pockets.await(), transactions.await(), accounts.await().size),
+                        bankAccounts = accounts.await(),
+                    )
+                }
+                call.respond(profile)
+            }
+
+            // Sign out: stop budget pushes to this phone. The app then deletes its saved tokens.
+            post("/auth/logout") {
+                val body = call.receive<LogoutRequest>()
+                if (body.fcmToken.isNotBlank()) repo.removeFcmToken(call.uid, body.fcmToken)
+                call.respond(HttpStatusCode.NoContent)
+            }
 
             // Save the phone's FCM token so we can send budget alerts.
             post("/me/fcm-token") {
@@ -87,18 +225,42 @@ fun Application.configureRoutes(
                 call.respond(HttpStatusCode.NoContent)
             }
 
-            // "Connect Bank" screen: log in to the MOA bank, save the token, import this month's payments.
+            // Bank picker on the Connect Bank screen, and bank code -> bank name.
+            get("/banks") {
+                call.respond(bank.banks().map { BankDto(it.code, it.name, it.nameEn) })
+            }
+
+            // "Connect Bank" screen: one login = one account (or card) at one bank.
+            // Call it again to connect another account. Imports this month's payments of that account.
             post("/bank/connect") {
                 val body = call.receive<BankConnectRequest>()
+                if (body.bankCode.isBlank()) throw ApiException(HttpStatusCode.BadRequest, "Choose a bank")
+                if (body.username.isBlank() || body.password.isEmpty()) {
+                    throw ApiException(HttpStatusCode.BadRequest, "Username and password are required")
+                }
                 val token = try {
-                    bank.login(body.username, body.password)
+                    bank.login(body.bankCode, body.username.trim(), body.password)
                 } catch (e: ClientRequestException) {
                     throw ApiException(HttpStatusCode.BadRequest, "Bank login failed: wrong ID or password")
                 }
-                repo.saveBankConnection(call.uid, token.accessToken, token.expiresIn)
+                val account = bank.accounts(token.accessToken).first()
+                val bankInfo = bank.banks().find { it.code == account.bankCode }
+                val connected = repo.saveBankAccount(call.uid, account, bankInfo, token.accessToken, token.expiresIn)
                 repo.ensureDefaultPockets(call.uid)
-                val added = sync.syncUser(call.uid)
-                call.respond(BankConnectResponse(connected = true, newTransactions = added))
+                val added = sync.syncAccount(call.uid, connected)
+                call.respond(BankConnectResponse(connected = true, account = connected.toDto(), newTransactions = added))
+            }
+
+            // The user's connected accounts and cards.
+            get("/bank/accounts") {
+                call.respond(repo.getBankAccounts(call.uid).map { it.toDto() })
+            }
+
+            // Disconnect: we forget the account's bank token and stop syncing it.
+            // Its payments stay in the transactions and pockets.
+            delete("/bank/accounts/{id}") {
+                repo.deleteBankAccount(call.uid, call.parameters["id"]!!)
+                call.respond(HttpStatusCode.NoContent)
             }
 
             // Pull-to-refresh: get new payments from the bank right now.
