@@ -9,8 +9,9 @@ Android app  ──►  Moa backend (this repo)  ──►  MOA Bank mock server
                 Firestore (same Firebase project)
 ```
 
-It does three jobs:
-1. **Connect bank + sync**: logs in to the bank and imports new card payments (on connect, on pull-to-refresh, and every 60 s in the background).
+It does these jobs:
+0. **Accounts**: sign up, login and forgot password (through Firebase Auth).
+1. **Connect bank + sync**: the user connects one or more bank accounts / cards (one bank login each), and we import their new payments (on connect, on pull-to-refresh, and every 60 s in the background).
 2. **Categorization engine**: puts each payment into a pocket (user rule → keyword → "Others"), and learns when the user moves a payment.
 3. **Budget alerts**: sends a push notification (FCM) once at 80% and once at 100% of a pocket's monthly budget.
 
@@ -34,21 +35,30 @@ Needs JDK 17+ (Android Studio's built-in JDK works). In IntelliJ / Android Studi
 
 ### Environment variables (all optional on your Mac)
 
+Set them in your shell / IDE run configuration, or copy `.env.example` to `.env` in this folder and fill it in
+(one `NAME=value` per line). `.env` is in `.gitignore`. A real environment variable wins over `.env`.
+
 | Name | What | Default |
 |---|---|---|
 | `PORT` | Server port | `8080` |
 | `BANK_BASE_URL` | Bank mock server | `https://moa-bank-server.onrender.com` |
 | `SYNC_INTERVAL_SECONDS` | Background sync interval | `60` |
 | `FIREBASE_SERVICE_ACCOUNT` | Whole key JSON as text (use this on Render instead of the file) | (none) |
+| `FIREBASE_WEB_API_KEY` | Firebase console → ⚙️ Project settings → General → **Web API Key** (it only shows up after Authentication is turned on). Needed for `/auth/signup`, `/auth/login`, `/auth/refresh` | (none: those return 500) |
+
+### Firebase console setup for accounts
+- **Build → Authentication → Get started**, then **Sign-in method** → enable **Email/Password**.
+- Emails don't have to be real (e.g. `minji@moa.test`). Firebase never sends any email: "forgot password" is a mock (see below).
 
 ---
 
 ## API contract (for the Android team)
 
-Every endpoint except `/health` needs the **Firebase Auth ID token** of the logged-in user:
+Every endpoint except `/health` and `/auth/*` (but `/auth/logout` does) needs the **Firebase Auth ID token** of the logged-in user
+(the `idToken` from `/auth/login` or `/auth/signup`):
 
 ```
-Authorization: Bearer <FirebaseAuth.getInstance().currentUser.getIdToken()>
+Authorization: Bearer <idToken>
 ```
 
 Errors always look like `{"error": "message"}`. 401 = not logged in / token expired.
@@ -56,14 +66,98 @@ Errors always look like `{"error": "message"}`. 401 = not logged in / token expi
 | Method | Path | Body | Response | Used by screen |
 |---|---|---|---|---|
 | GET | `/health` | none | `{"status":"ok"}` | (wake-up check) |
+| POST | `/auth/signup` | `{"name":"Minji","email":"minji@example.com","password":"secret123"}` | `AuthResponse` (201) | Sign up |
+| POST | `/auth/login` | `{"email":"minji@example.com","password":"secret123"}` | `AuthResponse` | Login |
+| POST | `/auth/forgot-password` | `{"email":"minji@example.com"}` | 204 (code goes to the server log) | Login → "Forgot password?" |
+| POST | `/auth/reset-password` | `{"email":"minji@example.com","code":"482913","newPassword":"newpass123"}` | 204 | Forgot password → enter code + new password |
+| POST | `/auth/refresh` | `{"refreshToken":"..."}` | `{"idToken","refreshToken","expiresIn"}` | (background, when the idToken expires) |
+| POST | `/auth/logout` | `{"fcmToken":"..."}` (this phone's FCM token) | 204 | Profile / settings → Log out |
+| GET | `/me` | none | `User` | (just name + email) |
+| GET | `/me/profile` | none | `Profile` | Profile page |
 | POST | `/me/fcm-token` | `{"token":"..."}` | 204 | After login: save phone's FCM token |
-| POST | `/bank/connect` | `{"username":"minji.demo","password":"demo1234"}` | `{"connected":true,"newTransactions":4}` | Connect Bank |
+| GET | `/banks` | none | `[Bank]` | Connect Bank: bank picker |
+| POST | `/bank/connect` | `{"bankCode":"004","username":"minji.demo","password":"demo1234"}` | `{"connected":true,"account":BankAccount,"newTransactions":3}` | Connect Bank (once per account/card) |
+| GET | `/bank/accounts` | none | `[BankAccount]` | Connected accounts list |
+| DELETE | `/bank/accounts/{id}` | none | 204 (404 if not connected) | Disconnect an account / card |
 | POST | `/sync` | none | `{"newTransactions":1}` | Pull-to-refresh |
 | GET | `/pockets` | none | `[Pocket]` | Home / pocket list |
 | POST | `/pockets` | `{"name":"Travel","budget":200000,"category":"others"}` | `Pocket` (201) | Add pocket |
 | PATCH | `/pockets/{id}` | `{"name":"Food","budget":300000}` (either field) | `Pocket` | Edit pocket / set budget |
 | GET | `/transactions?pocketId=food` | none (`pocketId` optional) | `[Transaction]` newest first | Pocket Detail |
 | PATCH | `/transactions/{id}` | `{"pocketId":"fun"}` | 204 | Move payment to another pocket |
+
+**AuthResponse** (sign up and login)
+```json
+{ "user": { "uid": "aBcD1234uid", "name": "Minji", "email": "minji@example.com" },
+  "idToken": "eyJhbGciOiJSUzI1NiIs...", "refreshToken": "AMf-vBx...", "expiresIn": 3600 }
+```
+**User** (`GET /me`) is the same as `user` above.
+
+**Profile** (`GET /me/profile`, everything the profile page needs in one call)
+```json
+{ "user": { "uid": "aBcD1234uid", "name": "Minji", "email": "minji@example.com" },
+  "summary": { "pockets": 6, "transactions": 42, "bankAccounts": 2 },
+  "bankAccounts": [ BankAccount, BankAccount ] }
+```
+- `summary.pockets` = what `GET /pockets` returns, `summary.transactions` = all imported payments (also from disconnected accounts),
+  `summary.bankAccounts` = connected accounts/cards.
+- `bankAccounts` is the same list as `GET /bank/accounts`: show each as `bankName` + `accountNumber` (or `last4`).
+
+How the app should use the tokens:
+1. After sign up or login, save `idToken` and `refreshToken` on the phone (e.g. EncryptedSharedPreferences). Then call `POST /me/fcm-token`.
+2. Send `idToken` on every request. It expires after `expiresIn` seconds (1 hour).
+3. On a 401, call `POST /auth/refresh` with the `refreshToken`, save both new tokens, and retry the request once.
+4. If `/auth/refresh` also gives 401, go to the login screen.
+5. **Log out**: call `POST /auth/logout` with the phone's FCM token (so this phone stops getting that user's budget alerts),
+   then delete the saved tokens and go to the login screen. Delete them even if the call fails (no internet, 401).
+   This only logs out this phone. (Resetting the password logs out all phones.)
+
+Auth errors the app should show:
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `Name is required` / `Enter a valid email` / `Password must be at least 6 characters` / `Email and password are required` / `Code is required` | Bad input |
+| 400 | `Wrong or expired code` | `/auth/reset-password` with a bad code |
+| 401 | `Wrong email or password` | Login failed |
+| 401 | `Session expired. Please log in again` | `/auth/refresh` failed |
+| 403 | `This account has been disabled` | Disabled in the Firebase console |
+| 409 | `This email is already registered` | Sign up with a used email |
+| 429 | `Too many attempts. Please try again later` | Firebase blocked it for a while |
+
+**Forgot password (mock, no real email)**:
+1. `POST /auth/forgot-password` always gives 204, even if no account uses that email (so nobody can use it to check who has an account).
+   If the account exists, the backend prints the code in its console instead of emailing it:
+   `Password reset code for minji@example.com: 482913 (valid 10 min)`.
+   The app shows "Enter the code we sent you" (for the demo, read it from the server console).
+2. `POST /auth/reset-password` with the code and the new password. Then the user logs in with the new password.
+
+A code works once, for 10 minutes, and stops working after 5 wrong tries. Codes are kept in memory, so restarting the server clears them.
+
+**Bank** (`GET /banks`, the bank server's list: code → name)
+```json
+{ "code": "088", "name": "신한은행", "nameEn": "Shinhan Bank" }
+```
+
+**BankAccount** (one connected account or card)
+```json
+{ "id": "acc_001", "bankCode": "088", "bankName": "신한은행", "bankNameEn": "Shinhan Bank",
+  "type": "bank_account", "name": "Shinhan Savings", "accountNumber": "110-123-456789",
+  "last4": "6789", "needsReconnect": false }
+```
+- Show it as `bankName + " " + last4` → `신한은행 6789`. `type` is `bank_account` or `card` (card numbers are masked).
+- `id` is the same as a Transaction's `accountId`, so the app can show which account a payment came from.
+
+**Connecting accounts**: the bank gives one token per account, so the user connects each account or card separately:
+pick a bank (`bankCode` from `GET /banks`), then that account's username and password at that bank.
+Connecting the same account again just replaces its token.
+If `needsReconnect` is `true`, the bank stopped accepting that account's token (e.g. the bank's demo data was reset):
+show "Reconnect" and call `POST /bank/connect` again for it. Until then it isn't synced; the other accounts still are.
+
+`GET /transactions` returns the payments of **all** connected accounts together (each has its `accountId`).
+
+**Disconnecting** (`DELETE /bank/accounts/{id}`): we forget that account's bank token and stop syncing it.
+Its payments that were already imported **stay** in `/transactions` and in the pocket totals.
+Connecting it again later imports what was missed, without duplicates.
 
 **Pocket**
 ```json
@@ -83,7 +177,8 @@ Errors always look like `{"error": "message"}`. 401 = not logged in / token expi
 title `Food: 80% used`, body `You've spent ₩245,000 of ₩300,000 this month.`
 
 ### Demo flow (for the presentation)
-1. App: `POST /bank/connect` with `minji.demo` / `demo1234`. Default pockets are created and this month's payments are sorted.
+1. App: `POST /bank/connect` with bank `004` (KB국민은행), `minji.demo` / `demo1234`: that's Minji's KB card `acc_002`, which has payments.
+   Default pockets are created and this month's payments are sorted. (Bank `088` with the same login connects her Shinhan account `acc_001`.)
 2. App: `PATCH /pockets/food` with a small budget, e.g. `{"budget": 10000}`.
 3. Postman: `POST https://moa-bank-server.onrender.com/demo/transaction` with `{"account_id":"acc_002"}` to make a new card payment.
 4. Within 60 s (or right away with `POST /sync`) the payment lands in a pocket, and a push alert arrives if the budget passes 80% / 100%.
@@ -94,7 +189,10 @@ title `Food: 80% used`, body `You've spent ₩245,000 of ₩300,000 this month.`
 
 ```
 users/{uid}
-    fcmToken, bankConnected, bank { accessToken, expiresAt }
+    fcmToken, bankConnected
+users/{uid}/bankAccounts/{bankAccountId}         ← bank's account ID; one bank token per account; deleted on disconnect
+    bankCode, bankName, bankNameEn, accountType, accountName, accountNumber, holderName,
+    accessToken, expiresAt, needsReconnect, connectedAt
 users/{uid}/pockets/{pocketId}
     name, category, budget, spent, month, alert80Sent, alert100Sent
 users/{uid}/transactions/{bankTransactionId}      ← bank's ID, so the same payment is never saved twice
@@ -114,6 +212,8 @@ Default pockets (created on first use, budget 0 = not set): `food`, `transport`,
 |---|---|
 | `Application.kt` | Starts the server, Firebase login check, background sync job |
 | `routes/Routes.kt` | All API endpoints + request/response shapes |
+| `auth/AuthClient.kt` | Sign up / login / forgot password / token refresh through Firebase Auth |
+| `auth/ResetCodes.kt` | Mock forgot-password codes (in memory) |
 | `bank/BankClient.kt` | Calls the MOA Bank mock server |
 | `engine/Categorizer.kt` | **Engine part 1**: which pocket? (keywords + user rules) |
 | `engine/BudgetChecker.kt` | **Engine part 3**: 80% / 100% alert logic |
@@ -121,12 +221,15 @@ Default pockets (created on first use, budget 0 = not set): `food`, `transport`,
 | `engine/SyncService.kt` | Gets new payments from the bank |
 | `data/MoaRepository.kt` | All Firestore reads/writes |
 | `src/test/.../EngineTest.kt` | Unit tests for the engine |
+| `src/test/.../AuthTest.kt` | Unit tests for auth error messages and the email check |
+| `src/test/.../ResetCodesTest.kt` | Unit tests for the forgot-password codes |
 
 ## Deploy to Render (later)
 New → Web Service → connect this repo → Render detects the `Dockerfile`.
-Add env var `FIREBASE_SERVICE_ACCOUNT` = the full contents of `serviceAccountKey.json`.
+Add env var `FIREBASE_SERVICE_ACCOUNT` = the full contents of `serviceAccountKey.json`, and `FIREBASE_WEB_API_KEY`.
 
 ## Notes / TODO
-- The bank access token is stored in Firestore for the demo. A real app would encrypt it.
+- The bank access tokens are stored in Firestore for the demo. A real app would encrypt them.
+- Users who connected a bank before the bank server changed (old `bank` field on `users/{uid}`) must connect again.
 - Keyword lists in `Categorizer.kt` are a starting point. Add merchants you see in testing.
 - Firestore security rules: the app should **read** pockets/transactions only through this API (or rules that allow `users/{uid}` only for that uid).
