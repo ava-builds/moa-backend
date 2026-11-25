@@ -2,6 +2,7 @@ package com.moa
 
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.cloud.FirestoreClient
+import com.moa.auth.AuthClient
 import com.moa.bank.BankClient
 import com.moa.data.MoaRepository
 import com.moa.engine.Notifier
@@ -33,7 +34,7 @@ import kotlinx.serialization.json.Json
 
 fun main() {
     // Render (and most free hosts) tell us which port to use with the PORT variable.
-    val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
+    val port = Env["PORT"]?.toIntOrNull() ?: 8080
     embeddedServer(Netty, port = port, host = "0.0.0.0", module = Application::module).start(wait = true)
 }
 
@@ -41,9 +42,12 @@ fun Application.module() {
     FirebaseSetup.init()
 
     val repo = MoaRepository(FirestoreClient.getFirestore())
-    val bank = BankClient(System.getenv("BANK_BASE_URL") ?: "https://moa-bank-server.onrender.com")
+    val bank = BankClient(Env["BANK_BASE_URL"] ?: "https://moa-bank-server.onrender.com")
     val engine = PocketEngine(repo, Notifier())
     val sync = SyncService(repo, bank, engine)
+    val webApiKey = Env["FIREBASE_WEB_API_KEY"]
+    if (webApiKey.isNullOrBlank()) environment.log.warn("FIREBASE_WEB_API_KEY is not set: sign up / login will not work")
+    val auth = AuthClient(webApiKey)
 
     install(ContentNegotiation) {
         json(Json { ignoreUnknownKeys = true; encodeDefaults = true })
@@ -77,11 +81,11 @@ fun Application.module() {
         }
     }
 
-    configureRoutes(repo, bank, engine, sync)
+    configureRoutes(repo, bank, engine, sync, auth)
 
     // Background job: check the bank for new transactions every N seconds
     // for every user who connected a bank. This is the "polling" option.
-    val intervalSeconds = System.getenv("SYNC_INTERVAL_SECONDS")?.toLongOrNull() ?: 60L
+    val intervalSeconds = Env["SYNC_INTERVAL_SECONDS"]?.toLongOrNull() ?: 60L
     launch(Dispatchers.IO) {
         while (isActive) {
             delay(intervalSeconds * 1000)
