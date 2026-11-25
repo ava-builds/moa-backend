@@ -9,6 +9,7 @@ import com.moa.engine.Notifier
 import com.moa.engine.PocketEngine
 import com.moa.engine.SyncService
 import com.moa.firebase.FirebaseSetup
+import com.moa.rates.RateClient
 import com.moa.routes.ApiException
 import com.moa.routes.ErrorResponse
 import com.moa.routes.configureRoutes
@@ -81,7 +82,7 @@ fun Application.module() {
         }
     }
 
-    configureRoutes(repo, bank, engine, sync, auth)
+    configureRoutes(repo, bank, engine, sync, auth, RateClient())
 
     // Background job: check the bank for new transactions every N seconds
     // for every user who connected a bank. This is the "polling" option.

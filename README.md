@@ -14,6 +14,8 @@ It does these jobs:
 1. **Connect bank + sync**: the user connects one or more bank accounts / cards (one bank login each), and we import their new payments (on connect, on pull-to-refresh, and every 60 s in the background).
 2. **Categorization engine**: puts each payment into a pocket (user rule → keyword → "Others"), and learns when the user moves a payment.
 3. **Budget alerts**: sends a push notification (FCM) once at 80% and once at 100% of a pocket's monthly budget.
+4. **Exchange rates**: what 1 KRW is worth in another currency (for sending money home), and each official source's
+   own rate (central banks, the ECB, ...). All real data, from Frankfurter.
 
 ---
 
@@ -86,6 +88,9 @@ Errors always look like `{"error": "message"}`. 401 = not logged in / token expi
 | GET | `/transactions?pocketId=food` | none (`pocketId` optional) | `[Transaction]` newest first | Pocket Detail |
 | PATCH | `/transactions/{id}` | `{"pocketId":"fun"}` | 204 | Move payment to another pocket |
 | GET | `/summary` or `/summary?month=2026-10` | none | `MonthlySummary` | Homepage monthly recap |
+| GET | `/currencies` | none | `[Currency]` | Exchange: currency picker |
+| GET | `/rates/{currency}`, e.g. `/rates/IDR` | none | `ExchangeRate` (404 if no rate for that currency) | Exchange: 1 KRW in that currency + each source's rate |
+| GET | `/rates/providers` | none | `[RateProvider]` | Exchange: rate source code → name |
 
 **AuthResponse** (sign up and login)
 ```json
@@ -184,6 +189,40 @@ Connecting it again later imports what was missed, without duplicates.
 ```
 `pockets` is sorted biggest spending first. `percentOfTotal` is ready for a pie/donut chart.
 
+**ExchangeRate** (`GET /rates/IDR`). Money is always sent **from KRW**. All numbers are real (Frankfurter).
+```json
+{ "from": "KRW", "to": "IDR", "rate": 13.5591, "date": "2026-11-24",
+  "providers": [ { "providerCode": "BDI", "rate": 13.552,  "date": "2026-11-23" },
+                 { "providerCode": "BI",  "rate": 13.5528, "date": "2026-11-24" },
+                 { "providerCode": "BNA", "rate": 13.5343, "date": "2026-11-23" } ] }
+```
+(`providers` is shortened here: IDR has about 30 sources.)
+- `rate` is for **1 KRW**: 1 KRW = 13.5591 IDR, Frankfurter's blend of the sources' rates. The KRW field starts at 1,
+  so show `rate` as is. When the user types another amount, the app converts it itself: `amount × rate`
+  (no new request needed). The same works for each source's `rate`.
+- `providers`: each official source's own rate for 1 KRW (central banks, the ECB, ...), sorted by code, with the day
+  it was published. Show the source's name from `GET /rates/providers` for its `providerCode` (`BI` = Bank Indonesia).
+  Sources Frankfurter flags as outliers are left out. The list can be empty (GGP, IMP, JEP: tied to the British pound).
+- `date`: the day of the rate. Each source publishes on its own schedule, so a source's `date` can be a few days older.
+- Rates have about 5 significant digits. Very small ones may arrive in E notation (USD `7.4372E-4`):
+  still normal JSON numbers, so format them for display.
+- `/rates/idr` works too. 404 `No exchange rate for XYZ` if the currency isn't in `GET /currencies`.
+  503 `Exchange rates are not available right now. Try again later` if the rate source can't be reached
+  (only before the first successful download; after that, the last rates are used).
+- Rates come from [Frankfurter](https://frankfurter.dev) (free, no API key, open source). It collects official
+  reference rates from central banks and similar sources, published once or a few times a day.
+  The backend downloads them at most once an hour. These are reference rates, not what a bank or transfer app charges.
+
+**Currency** (`GET /currencies`, sorted by code; real currencies only: no KRW itself, crypto or metals)
+```json
+{ "code": "IDR", "name": "Indonesian Rupiah" }
+```
+
+**RateProvider** (`GET /rates/providers`, rate source code → name, sorted by code; fetch once and keep it, like `/banks`)
+```json
+{ "code": "BI", "name": "Bank Indonesia" }
+```
+
 **Push notifications** (FCM):
 - Every new payment: title `₩5,600 at 스타벅스 강남점`, body `Added to Food · ₩8,200 of ₩10,000 used this month`.
   Not sent for the first import when the bank is connected (so no flood of old payments).
@@ -236,9 +275,12 @@ Default pockets (created on first use, budget 0 = not set): `food`, `transport`,
 | `engine/PocketEngine.kt` | Runs the engine for new payments and corrections, sends FCM |
 | `engine/SyncService.kt` | Gets new payments from the bank |
 | `data/MoaRepository.kt` | All Firestore reads/writes |
+| `rates/Rates.kt` | Exchange rate data: Frankfurter's JSON → our rate table (no crypto/metals, no outliers) |
+| `rates/RateClient.kt` | Downloads exchange rates from Frankfurter and keeps them for 1 hour |
 | `src/test/.../EngineTest.kt` | Unit tests for the engine |
 | `src/test/.../AuthTest.kt` | Unit tests for auth error messages and the email check |
 | `src/test/.../ResetCodesTest.kt` | Unit tests for the forgot-password codes |
+| `src/test/.../RatesTest.kt` | Unit tests for the exchange rates (Frankfurter data, download/keep) |
 
 ## Deploy to Render (later)
 New → Web Service → connect this repo → Render detects the `Dockerfile`.
@@ -248,4 +290,7 @@ Add env var `FIREBASE_SERVICE_ACCOUNT` = the full contents of `serviceAccountKey
 - The bank access tokens are stored in Firestore for the demo. A real app would encrypt them.
 - Users who connected a bank before the bank server changed (old `bank` field on `users/{uid}`) must connect again.
 - Keyword lists in `Categorizer.kt` are a starting point. Add merchants you see in testing.
+- Exchange rates are official reference rates (Frankfurter), not what a bank or transfer app charges.
+  Transfer apps (Wise, SentBe, WireBarley, Western Union, ...) have no public API for transfers from KRW,
+  so their fees and rates aren't shown. Add them if we get official (partner) API access.
 - Firestore security rules: the app should **read** pockets/transactions only through this API (or rules that allow `users/{uid}` only for that uid).

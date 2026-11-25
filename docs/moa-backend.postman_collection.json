@@ -2050,6 +2050,198 @@
       ]
     },
     {
+      "name": "Exchange rates",
+      "item": [
+        {
+          "name": "List currencies",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/currencies",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "currencies"
+              ]
+            },
+            "description": "Currency picker on the Exchange screen: every real currency we have a rate for, sorted by code (no KRW itself, crypto or metals). Names come from Frankfurter."
+          },
+          "response": [
+            {
+              "name": "200 Currencies",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/currencies",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "currencies"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "[\n  {\n    \"code\": \"IDR\",\n    \"name\": \"Indonesian Rupiah\"\n  },\n  {\n    \"code\": \"USD\",\n    \"name\": \"United States Dollar\"\n  },\n  {\n    \"code\": \"VND\",\n    \"name\": \"Vietnamese Đồng\"\n  }\n]"
+            }
+          ]
+        },
+        {
+          "name": "Get rate (1 KRW)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/rates/:currency",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rates",
+                ":currency"
+              ],
+              "variable": [
+                {
+                  "key": "currency",
+                  "value": "IDR",
+                  "description": "`code` from List currencies"
+                }
+              ]
+            },
+            "description": "What 1 KRW is worth in the currency: `rate` is Frankfurter's blend of official sources, and `providers` has each source's own rate (central banks, the ECB, ...) with the day it was published. All real data. The app converts the amount the user types itself: amount x rate. Source names: List rate providers. 503 `Exchange rates are not available right now. Try again later` if Frankfurter can't be reached before the first download."
+          },
+          "response": [
+            {
+              "name": "200 Rate",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/rates/:currency",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "rates",
+                    ":currency"
+                  ],
+                  "variable": [
+                    {
+                      "key": "currency",
+                      "value": "IDR",
+                      "description": "`code` from List currencies"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"from\": \"KRW\",\n  \"to\": \"IDR\",\n  \"rate\": 13.5591,\n  \"date\": \"2026-11-24\",\n  \"providers\": [\n    {\n      \"providerCode\": \"BDI\",\n      \"rate\": 13.552,\n      \"date\": \"2026-11-23\"\n    },\n    {\n      \"providerCode\": \"BI\",\n      \"rate\": 13.5528,\n      \"date\": \"2026-11-24\"\n    },\n    {\n      \"providerCode\": \"BNA\",\n      \"rate\": 13.5343,\n      \"date\": \"2026-11-23\"\n    }\n  ]\n}"
+            },
+            {
+              "name": "404 No rate",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/rates/:currency",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "rates",
+                    ":currency"
+                  ],
+                  "variable": [
+                    {
+                      "key": "currency",
+                      "value": "XYZ",
+                      "description": "`code` from List currencies"
+                    }
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"error\": \"No exchange rate for XYZ\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "List rate providers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/rates/providers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rates",
+                "providers"
+              ]
+            },
+            "description": "Rate source code -> name (central banks, the ECB, ...), to show next to each source's rate. Only sources that publish a KRW rate. Rarely changes: fetch once and keep it."
+          },
+          "response": [
+            {
+              "name": "200 Providers",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/rates/providers",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "rates",
+                    "providers"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "[\n  {\n    \"code\": \"BDI\",\n    \"name\": \"Banca d'Italia\"\n  },\n  {\n    \"code\": \"BI\",\n    \"name\": \"Bank Indonesia\"\n  },\n  {\n    \"code\": \"BNA\",\n    \"name\": \"Banco Nacional de Angola\"\n  }\n]"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "Demo (MOA Bank mock server)",
       "item": [
         {
