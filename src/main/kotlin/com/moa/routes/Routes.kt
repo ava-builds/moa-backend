@@ -13,6 +13,10 @@ import com.moa.engine.SummaryCalculator
 import com.moa.engine.currentMonth
 import com.moa.engine.PocketEngine
 import com.moa.engine.SyncService
+import com.moa.rates.BASE_CURRENCY
+import com.moa.rates.CurrencyRate
+import com.moa.rates.RateClient
+import com.moa.rates.RateTable
 import io.ktor.client.plugins.ClientRequestException
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
@@ -142,6 +146,22 @@ data class MonthlySummaryDto(
     val pockets: List<PocketSummaryDto>,
 )
 
+@Serializable data class CurrencyDto(val code: String, val name: String) // "IDR", "Indonesian Rupiah"
+@Serializable data class RateProviderDto(val code: String, val name: String) // "BI", "Bank Indonesia"
+@Serializable data class ProviderRateDto(val providerCode: String, val rate: Double, val date: String)
+
+@Serializable
+data class ExchangeRateDto(
+    val from: String, // always "KRW"
+    val to: String, // "IDR"
+    val rate: Double, // 1 KRW = xxx Currency
+    val date: String, // "2026-11-24": the day of the rate
+    val providers: List<ProviderRateDto>, // each official source's own rate for 1 KRW. Names: GET /rates/providers
+)
+
+private fun RateTable.rateFor(currency: String): CurrencyRate =
+    currencies[currency] ?: throw ApiException(HttpStatusCode.NotFound, "No exchange rate for $currency")
+
 private fun MonthlySummary.toDto() = MonthlySummaryDto(
     month, totalSpent, totalBudget, percentOfBudget, transactionCount,
     previousMonthTotal, changeFromPreviousMonth, topMerchant,
@@ -163,6 +183,7 @@ fun Application.configureRoutes(
     engine: PocketEngine,
     sync: SyncService,
     auth: AuthClient,
+    rates: RateClient,
 ) {
     routing {
         // No login needed — use this to check the server is awake.
@@ -349,6 +370,26 @@ fun Application.configureRoutes(
                 val body = call.receive<MoveTransactionRequest>()
                 engine.correct(call.uid, id, body.pocketId)
                 call.respond(HttpStatusCode.NoContent)
+            }
+
+            // ---------- exchange rates (money is always sent from KRW) ----------
+
+            // Currency picker: every currency we have a rate for (not KRW itself).
+            get("/currencies") {
+                val currencies = rates.latest().currencies.values.sortedBy { it.code }
+                call.respond(currencies.map { CurrencyDto(it.code, it.name) })
+            }
+
+            // Rate sources (central banks, the ECB, ...): code -> name, to show next to each source's rate. Rarely changes so fetch once and keep it.
+            get("/rates/providers") {
+                call.respond(rates.latest().providers.map { (code, name) -> RateProviderDto(code, name) }.sortedBy { it.code })
+            }
+
+            // 1 KRW in another currency, plus each source's own rate: /rates/IDR. The app converts the KRW amount the user types by itself (amount x rate).
+            get("/rates/{currency}") {
+                val c = rates.latest().rateFor(call.parameters["currency"]!!.uppercase())
+                val providers = c.providers.map { ProviderRateDto(it.providerCode, it.rate, it.date) }
+                call.respond(ExchangeRateDto(BASE_CURRENCY, c.code, c.rate, c.date, providers))
             }
         }
     }
