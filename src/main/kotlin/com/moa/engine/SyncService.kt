@@ -26,7 +26,7 @@ class SyncService(
     /**
      * One account with its own bank token each. @return how many new transactions were added (0 if the account must be connected again).
      */
-    suspend fun syncAccount(uid: String, account: ConnectedAccount): Int {
+    suspend fun syncAccount(uid: String, account: ConnectedAccount, notify: Boolean = true): Int {
         if (account.needsReconnect) return 0
         if (account.expiresAt < System.currentTimeMillis()) {
             repo.markNeedsReconnect(uid, account.id)
@@ -47,7 +47,7 @@ class SyncService(
 
         var added = 0
         for (txn in transactions) {
-            if (engine.processNewTransaction(uid, txn)) added++
+            if (engine.processNewTransaction(uid, txn, notify)) added++
         }
         return added
     }

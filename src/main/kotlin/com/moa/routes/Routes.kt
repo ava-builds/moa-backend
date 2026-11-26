@@ -300,7 +300,8 @@ fun Application.configureRoutes(
                 val bankInfo = bank.banks().find { it.code == account.bankCode }
                 val connected = repo.saveBankAccount(call.uid, account, bankInfo, token.accessToken, token.expiresIn)
                 repo.ensureDefaultPockets(call.uid)
-                val added = sync.syncAccount(call.uid, connected)
+                // notify = false: no push for every old payment of this month on the first import
+                val added = sync.syncAccount(call.uid, connected, notify = false)
                 call.respond(BankConnectResponse(connected = true, account = connected.toDto(), newTransactions = added))
             }
 
