@@ -34,7 +34,9 @@ class SyncService(
         }
 
         val today = LocalDate.now(SEOUL)
-        val start = today.withDayOfMonth(1) // this month only
+        // This month AND last month: last month's payments feed the summary's "vs last month"
+        // (they never count toward this month's pocket budgets or send pushes, see PocketEngine).
+        val start = today.withDayOfMonth(1).minusMonths(1)
         val transactions = try {
             bank.transactions(account.accessToken, account.id, start, today)
         } catch (e: ClientRequestException) {
