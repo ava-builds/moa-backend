@@ -294,3 +294,15 @@ Add env var `FIREBASE_SERVICE_ACCOUNT` = the full contents of `serviceAccountKey
   Transfer apps (Wise, SentBe, WireBarley, Western Union, ...) have no public API for transfers from KRW,
   so their fees and rates aren't shown. Add them if we get official (partner) API access.
 - Firestore security rules: the app should **read** pockets/transactions only through this API (or rules that allow `users/{uid}` only for that uid).
+---
+
+## Team
+
+| Name | GitHub | Role |
+|:---:|:---:|:---:|
+| Aliya Rizqiningrum Salamun | [@aliyars](https://github.com/aliyars) | Frontend |
+| Najwa Kahani Fatima | [@najwakahanifatima](https://github.com/najwakahanifatima) | Backend |
+| Heleni Gratia Tampubolon | [@mineraleee](https://github.com/mineraleee) | Frontend |
+| Aye Thadar Soe (에이데다소이) | [@ava-builds](https://github.com/ava-builds) | Backend |
+
+Thank you ~
